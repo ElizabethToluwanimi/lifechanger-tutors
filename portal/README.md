@@ -1,0 +1,91 @@
+# LifeChanger Tutors — Student Portal (Phase 2)
+
+React + TypeScript + Tailwind + Supabase. This package contains the **student dashboard** and the
+database it needs: accounts and roles, the academic catalogue, per-purchase access entitlements,
+lesson progress, CBT exams with server-side marking, tutor bookings (read side), payments (read side),
+notifications and certificates — all protected by Row Level Security.
+
+## 1. Set up Supabase
+
+1. Create a project at supabase.com (choose a region close to Nigeria, e.g. `eu-west`).
+2. **Authentication → URL configuration:** set *Site URL* to where the portal runs
+   (`http://localhost:5173` while developing, later `https://app.lifechangertutors.com`).
+3. Run the database files **in this order** (SQL editor, or `supabase db push` with the CLI):
+   - `supabase/migrations/20261204000001_core.sql`
+   - `supabase/migrations/20261204000002_cbt.sql`
+   - `supabase/seed.sql` — programmes, classes, subjects, the three plans, plus **demo** courses,
+     lessons and a 10-question JAMB Maths practice test so you can try everything.
+4. Optional, development only: sign up a test student in the app, put its email into
+   `supabase/dev/demo_student_data.sql` and run it. It adds two independent entitlements
+   (Physics ending in 5 days, English for 120 days), some progress, a booking, payments and notifications.
+
+## 2. Run the app
+
+```bash
+cp .env.example .env      # add your project URL and anon key (Settings → API)
+npm install
+npm run dev               # http://localhost:5173
+```
+
+`npm run build` produces `dist/` for Netlify, Vercel or Cloudflare Pages (set the same two env vars there
+and add a rewrite of `/*` to `/index.html`).
+
+## 3. What works now
+
+| Area | Status |
+|---|---|
+| Register (student or parent) and log in, password reset | Working — Supabase Auth; profile and role created by a database trigger |
+| Overview | Working — stats, Continue Learning, upcoming sessions, tests to practise, recent results, notifications |
+| My Courses / Browse Courses | Working — progress per course, filters, expiry warnings, free preview lessons |
+| Course player | Working — modules and lessons, resume where you stopped, playback speed, watch-time tracking, mark complete, notes |
+| My Subscriptions | Working — each entitlement shown with its own start, end and status |
+| CBT practice | Working — timer from the server deadline, navigator, change answers, auto-submit at zero, server marking, full review with explanations |
+| My Results | Working — history table and score trend chart |
+| Bookings, Payments, Notifications, Certificates, Profile, Settings | Working — read from the database; profile photo upload |
+| Buying (Enrol, plans, renew) | Sends a WhatsApp request for now. **Paystack checkout is Phase 4.** |
+| Assignments, Find a Tutor inside the portal | Clearly marked placeholders — Phases 5 and 3 |
+
+## 4. How access works (important)
+
+There is no global "subscribed" flag. Every purchase or admin grant creates one row in
+`access_entitlements` with its own `starts_at`, `expires_at` (null = lifetime) and `status`.
+`has_course_access(course_id)` checks them, and every protected table uses it:
+
+- `lesson_media` (the video reference) is readable only with access, or for preview lessons.
+- `learning_materials` and files in the private `learning-materials` storage bucket likewise
+  (store files as `<course_id>/<file>` and add a `learning_materials` row for each).
+- Questions' correct answers are never readable by students: the app only uses `get_exam_paper()`
+  (no answers) and `get_attempt_review()` (after submission).
+
+Until the Phase 4 Paystack Edge Function creates entitlements automatically, an admin can grant one in SQL:
+
+```sql
+insert into access_entitlements (user_id, scope, course_id, label, expires_at, granted_by)
+select u.id, 'course', c.id, c.title || ' — Termly', now() + interval '91 days', null
+from auth.users u, courses c where u.email = 'student@email.com' and c.slug = 'ss2-physics';
+-- whole-catalogue plan: scope 'all_courses', course_id null
+```
+
+## 5. Video
+
+`lesson_media.provider`:
+- `url` — an MP4 or HLS URL played in the built-in player (resume, speed and watch time tracked).
+  The seed uses a public sample clip for demo lessons only.
+- `bunny`, `mux`, `youtube` — the provider's embed. Recommended for production: **Bunny Stream**
+  (good price and delivery in Africa) with token-authenticated URLs issued by an Edge Function,
+  so links can't be shared. Never store video files in Postgres.
+
+## 6. Security notes
+
+- Only the anon key goes in the frontend. The service-role key belongs in Edge Functions only.
+- Students can update only their own profile fields and the `read_at` of their notifications
+  (column-level grants); payments, entitlements and bookings are written by server code.
+- Parents see a child's records only after the child approves the link (`parent_student_links.approved`).
+
+## 7. Next phases
+
+- **3 — Tutor marketplace:** tutor applications and verification, availability, booking flow.
+- **4 — Payments:** Paystack initialise + verify + webhook (signature check, amount/currency check,
+  idempotent), entitlement creation, commissions, tutor payouts.
+- **5 — Assessment:** assignments, certificate PDFs and the public verification page (`verify_certificate()` is already in the database).
+- **Admin dashboard:** content upload, manual grants, reports.
